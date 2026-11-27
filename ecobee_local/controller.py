@@ -530,6 +530,8 @@ class EcobeeController:
         self._push_pending = set()
         # commands submitted by _run, so stop() can cancel them too
         self._run_tasks = set()
+        # each thermostat's connect-then-poll task (see _main)
+        self._label_tasks = set()
         # set once every thermostat has had its first connection attempt
         self._first_connect_done = threading.Event()
         self._started = False
@@ -700,29 +702,31 @@ class EcobeeController:
         self._stopping = True
 
         async def _shutdown():
-            # cancel the background health loop so it isn't left pending when
-            # the loop stops (avoids a harmless "Task was destroyed" warning)
+            # 1. Each thermostat's connect/poll task, refreshes started by
+            # push events, and commands in flight (their callers get an
+            # error now, and a connection they were opening gets closed).
+            # Cancel each exactly once and give it time to unwind: a second
+            # cancel during that cleanup makes Python 3.10's asyncio.wait_for
+            # abandon the connection attempt it was cancelling. A cancel that
+            # gets lost (3.10's wait_for can swallow one, and connection code
+            # can turn it into its own error) is fine: with _stopping set,
+            # polling ends by itself.
+            pending = (set(self._push_tasks) | set(self._run_tasks)
+                       | {t for t in self._label_tasks if not t.done()})
+            for t in pending:
+                t.cancel()
+            if pending:
+                await asyncio.wait(pending, timeout=2.0)
+            # 2. The main task, which normally just finished with them. Wait
+            # for it too; otherwise the loop stops first and Python prints
+            # "Task was destroyed but it is pending!" at exit. Cancel more
+            # than once in case a cancel gets lost (see above).
             task = getattr(self, "_main_task", None)
-            # Wait for the cancellation to finish (a connection still being
-            # made takes a few loop iterations to unwind); otherwise the loop
-            # stops first and Python prints "Task was destroyed but it is
-            # pending!" at exit. Cancel more than once: a cancel can get
-            # lost (Python 3.10's asyncio.wait_for swallows one that arrives
-            # just as the call inside it finishes, and connection code can
-            # turn it into its own error), and the task then carries on.
             for _ in range(4):
                 if task is None or task.done():
                     break
                 task.cancel()
                 await asyncio.wait({task}, timeout=0.5)
-            # refreshes started by push events
-            # and commands in flight (their callers get an error now, and a
-            # connection they were opening gets closed)
-            pending = set(self._push_tasks) | set(self._run_tasks)
-            for t in pending:
-                t.cancel()
-            if pending:
-                await asyncio.wait(pending, timeout=1.0)
             for label in self.labels:
                 st = self._state.get(label, {})
                 pairing = st.get("pairing")
@@ -1177,25 +1181,38 @@ class EcobeeController:
         if not getattr(self, "_auto_connect", True):
             self._first_connect_done.set()
             return  # loop-only mode; caller will drive dump/etc. explicitly
-        try:
-            await self._connect_all()
-        finally:
+        # Each thermostat runs on its own: first connect, then poll. So one
+        # that doesn't answer (up to ~20 s of timeouts per attempt) never
+        # holds up the others. wait_ready() waits for every first attempt.
+        remaining = set(self.labels)
+        if not remaining:
             self._first_connect_done.set()
-        await self._health_loop()
 
-    async def _connect_all(self):
-        for label in self.labels:
-            # go through _refresh (not _connect directly) so the initial
-            # connect holds the per-thermostat lock; otherwise a refresh or
-            # setter called right after start() could open a second
-            # connection at the same time and the first would never be closed
+        async def run(label):
             try:
-                await self._refresh(label)
-            except Exception as e:
-                # never let one thermostat's surprise stop the others, or
-                # the health loop that retries it
-                print(f"[{label}] initial connect error: "
-                      f"{type(e).__name__}: {e}")
+                await self._connect_first(label)
+            finally:
+                remaining.discard(label)
+                if not remaining:
+                    self._first_connect_done.set()
+            await self._poll(label)
+        loop = asyncio.get_running_loop()
+        tasks = [loop.create_task(run(label)) for label in self.labels]
+        self._label_tasks = set(tasks)       # stop() cancels these itself
+        await asyncio.gather(*tasks)
+
+    async def _connect_first(self, label):
+        # go through _refresh (not _connect directly) so the initial
+        # connect holds the per-thermostat lock; otherwise a refresh or
+        # setter called right after start() could open a second
+        # connection at the same time and the first would never be closed
+        try:
+            await self._refresh(label)
+        except Exception as e:
+            # never let one thermostat's surprise stop its polling (which
+            # retries it) or the others
+            print(f"[{label}] initial connect error: "
+                  f"{type(e).__name__}: {e}")
 
     def _find_ids(self, pairing):
         """
@@ -1861,12 +1878,16 @@ class EcobeeController:
         return rows
 
     async def _health_loop(self):
-        while True:
-            for label in self.labels:
-                try:
-                    await self._refresh(label)
-                except Exception as e:
-                    print(f"[{label}] health loop error: {e}")
+        # one independent polling loop per thermostat, so a slow or dead one
+        # never delays the polls of the others
+        await asyncio.gather(*(self._poll(label) for label in self.labels))
+
+    async def _poll(self, label):
+        while not self._stopping:
+            try:
+                await self._refresh(label)
+            except Exception as e:
+                print(f"[{label}] health loop error: {e}")
             await asyncio.sleep(self.poll_interval)
 
 

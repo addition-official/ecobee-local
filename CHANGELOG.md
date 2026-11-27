@@ -4,6 +4,9 @@ What changed in each release on [PyPI](https://pypi.org/project/ecobee-local/). 
 
 ## Unreleased
 
+### Fixed
+- With several thermostats, one that doesn't answer no longer holds up the others ([#3](https://github.com/addition-official/ecobee-local/issues/3)). They used to connect and poll one after another, so a dead thermostat delayed the healthy ones by 10-20 seconds per attempt: a command sent right after `start()` failed with "not connected" for a healthy thermostat. Each thermostat now connects and polls on its own.
+
 ## 1.3.1
 
 ### Added
