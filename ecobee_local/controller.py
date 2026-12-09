@@ -1331,11 +1331,14 @@ class EcobeeController:
             else:
                 # a separate accessory: a remote SmartSensor. Merge all its
                 # services into one spec (temp, occupancy, motion, battery).
+                # A sensor the thermostat lists with no readings right now
+                # (e.g. one that went dark) is kept too, with its values
+                # unknown, rather than silently left out.
                 merged = {}
                 for srv in acc.services:
                     for key, val in collect_from_service(acc, srv).items():
                         merged.setdefault(key, val)
-                if "temperature" in merged or "occupancy" in merged:
+                if merged:
                     merged["_builtin"] = False
                     sensor_specs.append(merged)
 
@@ -1894,6 +1897,40 @@ class EcobeeController:
 # ---------------------------------------------------------------------------
 # tiny demo / smoke test when run directly
 # ---------------------------------------------------------------------------
+def _accessory_summary(rows):
+    """
+    Short list of the accessories in a dump, one line each with its name and
+    what it reports, so it can be compared with the ecobee app at a glance.
+    """
+    def is_type(t, prefix):
+        t = str(t).upper()
+        return t.startswith(prefix) or t == prefix.lstrip("0")
+    features = (("0000004A", "thermostat", "service"),
+                ("00000011", "temperature", "type"),
+                ("00000071", "occupancy", "type"),
+                ("00000022", "motion", "type"),
+                ("00000068", "battery", "type"))
+    accessories = {}
+    for r in rows:
+        acc = accessories.setdefault(r.get("aid"), {"name": None, "has": []})
+        if is_type(r.get("type"), "00000023") and acc["name"] is None:
+            acc["name"] = r.get("value")
+        for prefix, label, field in features:
+            if is_type(r.get(field), prefix) and label not in acc["has"]:
+                acc["has"].append(label)
+    n = len(accessories)
+    lines = [f"{n} accessor{'y' if n == 1 else 'ies'}:"]
+    for aid, acc in accessories.items():
+        name = _printable(acc["name"]) if acc["name"] else "(no name)"
+        order = [label for _, label, _ in features if label in acc["has"]]
+        if "thermostat" in order:
+            # the thermostat's own temperature isn't worth listing
+            order = [x for x in order if x != "temperature"]
+        has = ", ".join(order) or "no readings"
+        lines.append(f"  aid {aid}: {name} ({has})")
+    return lines
+
+
 def _print_dump(rows, truncate=True):
     """Pretty-print a characteristic inventory as an aligned table."""
     # tolerate an error dict (e.g. {"ok": False, "error": ...}) or empty result
@@ -1906,6 +1943,10 @@ def _print_dump(rows, truncate=True):
     if isinstance(rows[0], dict) and "error" in rows[0] and len(rows[0]) == 1:
         print("  " + rows[0]["error"])
         return
+    # first a short list of the accessories, then every characteristic
+    for line in _accessory_summary(rows):
+        print(line)
+    print()
     # column order and headers
     cols = [
         ("aid", "AID"), ("iid", "IID"), ("description", "DESCRIPTION"),

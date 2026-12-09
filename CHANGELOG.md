@@ -4,7 +4,11 @@ What changed in each release on [PyPI](https://pypi.org/project/ecobee-local/). 
 
 ## Unreleased
 
+### Added
+- `ecobee-hub --dump` starts with a short list of the accessories the thermostat announces over HomeKit (the thermostat and each remote sensor, with their names and what each reports), to compare with the ecobee app at a glance ([#2](https://github.com/addition-official/ecobee-local/issues/2)).
+
 ### Fixed
+- A remote sensor that the thermostat lists but that has no temperature or occupancy reading right now (for example one that went dark) was silently left out of `get_status()["sensors"]` and `--status`. It's now listed with its values unknown ([#2](https://github.com/addition-official/ecobee-local/issues/2)).
 - With several thermostats, one that doesn't answer no longer holds up the others ([#3](https://github.com/addition-official/ecobee-local/issues/3)). They used to connect and poll one after another, so a dead thermostat delayed the healthy ones by 10-20 seconds per attempt: a command sent right after `start()` failed with "not connected" for a healthy thermostat. Each thermostat now connects and polls on its own.
 
 ## 1.3.1

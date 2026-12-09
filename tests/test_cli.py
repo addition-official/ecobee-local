@@ -155,6 +155,9 @@ ROW = {"aid": 1, "iid": 11, "description": "Target Temperature",
 def test_print_dump_table(capsys):
     c._print_dump([ROW, dict(ROW, iid=12, value="x" * 60)])
     lines = capsys.readouterr().out.splitlines()
+    # the accessory list comes first, then a blank line, then the table
+    assert lines[0] == "1 accessory:"
+    lines = lines[lines.index("") + 1:]
     assert lines[0].split() == ["AID", "IID", "DESCRIPTION", "TYPE", "(UUID)",
                                 "VALUE", "R", "W", "N", "UNIT", "MIN", "MAX",
                                 "STEP", "VALID"]
