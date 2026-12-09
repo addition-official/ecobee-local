@@ -4,6 +4,8 @@ What changed in each release on [PyPI](https://pypi.org/project/ecobee-local/). 
 
 ## Unreleased
 
+## 1.3.2
+
 ### Added
 - `ecobee-hub --dump` starts with a short list of the accessories the thermostat announces over HomeKit (the thermostat and each remote sensor, with their names and what each reports), to compare with the ecobee app at a glance ([#2](https://github.com/addition-official/ecobee-local/issues/2)).
 
